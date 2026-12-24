@@ -1,0 +1,16 @@
+# Binaries & release artifacts
+ggclaim.exe
+*.exe
+*.zip
+*.test
+*.out
+SHA256SUMS.txt
+icon.png
+
+# Local runtime data & diagnostics
+data/
+backups/
+screenshots/
+*.log
+*.env
+.env
