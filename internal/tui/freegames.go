@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -137,7 +139,26 @@ func (h Host) updateFreeGamesKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			h.statusLine = fmt.Sprintf("%s unlocks in %s", g.Title, formatCountdown(g.StartTime))
 			return h, nil
 		}
+		if g.Status == store.StatusCaptchaNeeded || g.Status == store.StatusLoginRequired {
+			if h.backend != nil {
+				b := h.backend
+				h.busy = true
+				h.busyLabel = fmt.Sprintf("Opened '%s' in Launcher/browser — watching library...", truncateText(g.Title, 28))
+				return h, func() tea.Msg {
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+					defer cancel()
+					if err := b.OpenBrowserForAction(ctx, g.Store, g.URL); err != nil {
+						return actionResultMsg{err: err}
+					}
+					snap, _ := b.Snapshot(ctx)
+					return actionResultMsg{snap: &snap, status: fmt.Sprintf("Finished handoff for %s", g.Title)}
+				}
+			}
+		}
 		return h.triggerClaimGame(g)
+
+	case "b":
+		return h.triggerOpenActionBrowser()
 
 	case "o":
 		if len(games) == 0 || h.backend == nil {

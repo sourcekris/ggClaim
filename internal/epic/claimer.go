@@ -81,16 +81,17 @@ func (p *Provider) ClaimGame(ctx context.Context, game store.Game, opts store.Cl
 	}
 	// Wait for the CDP session to close cleanly before any zero-CDP handoff.
 	var captchaTarget *store.Game
-	if last.Status == store.StatusCaptchaNeeded && opts.ShowBrowser {
+	if last.Status == store.StatusCaptchaNeeded && (opts.ShowBrowser || opts.AutoOpenOnCaptcha) {
 		g := last.Game
 		captchaTarget = &g
 	}
 	_ = sess.Close()
 	if captchaTarget != nil {
-		emitProgress(opts, store.LogInfo, fmt.Sprintf("Opening clean zero-CDP browser for '%s' — complete checkout and close the window...", captchaTarget.Title))
-		if err := p.browser.OpenNativeBrowser(runCtx, captchaTarget.URL); err == nil {
-			last.Status = store.StatusManual
-			last.Message = "Completed via clean browser window"
+		if p.HandoffAndVerify(runCtx, *captchaTarget, opts) {
+			last.Status = store.StatusClaimed
+			last.Message = "Claimed via Epic Games Launcher / browser (verified in Epic library)"
+		} else {
+			last.Message = "Waiting for completion in Epic Games Launcher / browser"
 		}
 	}
 	return last, nil
@@ -189,9 +190,9 @@ func (p *Provider) ClaimAll(ctx context.Context, opts store.ClaimOptions) ([]sto
 			urls = append(urls, extraURLs...)
 		}
 	}
-	// If interactive (--show) and any game triggered hCaptcha, close the CDP browser
-	// and hand off to clean zero-CDP Chrome so hCaptcha accepts manual answers.
-	if opts.ShowBrowser {
+	// If interactive (--show) or AutoOpenOnCaptcha is enabled and any game triggered hCaptcha,
+	// close the CDP browser and hand off to clean zero-CDP Chrome so hCaptcha accepts manual answers.
+	if opts.ShowBrowser || opts.AutoOpenOnCaptcha {
 		var captchaIdxs []int
 		for i, r := range results {
 			if r.Status == store.StatusCaptchaNeeded && r.Game.URL != "" {
@@ -202,10 +203,11 @@ func (p *Provider) ClaimAll(ctx context.Context, opts store.ClaimOptions) ([]sto
 			_ = sess.Close()
 			for _, idx := range captchaIdxs {
 				g := results[idx].Game
-				emitProgress(opts, store.LogInfo, fmt.Sprintf("Opening clean zero-CDP browser for '%s' — complete checkout and close the window...", g.Title))
-				if err := p.browser.OpenNativeBrowser(runCtx, g.URL); err == nil {
-					results[idx].Status = store.StatusManual
-					results[idx].Message = "Completed via clean browser window"
+				if p.HandoffAndVerify(runCtx, g, opts) {
+					results[idx].Status = store.StatusClaimed
+					results[idx].Message = "Claimed via Epic Games Launcher / browser (verified in Epic library)"
+				} else {
+					results[idx].Message = "Waiting for completion in Epic Games Launcher / browser"
 				}
 			}
 		}
@@ -344,7 +346,20 @@ func (p *Provider) claimSingleURL(ctx context.Context, page *rod.Page, user, tar
 
 	// EGS-V2 product pages (/p/...) may need a one-click SSO sync via /id/login/switch-account
 	// even when /free-games is already signed in. Sync silently if possible.
-	ensureProductPageSignedIn(page, user, opts)
+	if ensureProductPageSignedIn(page, user, opts) {
+		msg := fmt.Sprintf("Epic requested security check for '%s' — complete in clean (zero-CDP) browser", game.Title)
+		emitProgress(opts, store.LogWarn, msg)
+		emitAction(opts, "captcha", game.Title, game.URL, msg)
+		return fail(store.StatusCaptchaNeeded, msg), nil
+	}
+
+	// Check immediately if Epic presented a security check / CAPTCHA gate on the page.
+	if pageHasCaptchaChallenge(page) {
+		msg := fmt.Sprintf("Epic requested security check for '%s' — complete in clean (zero-CDP) browser", game.Title)
+		emitProgress(opts, store.LogWarn, msg)
+		emitAction(opts, "captcha", game.Title, game.URL, msg)
+		return fail(store.StatusCaptchaNeeded, msg), nil
+	}
 
 	// Handle mature 18+ age-gate screen if shown despite HasAcceptedAgeGates cookie.
 	handleAgeGate(page, opts)
@@ -415,21 +430,21 @@ func (p *Provider) claimSingleURL(ctx context.Context, page *rod.Page, user, tar
 		return fail(store.StatusFailed, fmt.Sprintf("click GET failed: %v", err)), nil
 	}
 
-	// Dismiss optional pre-checkout modals (device compatibility, duplicate edition, EULA).
-	dismissPreCheckoutDialogs(page, opts)
-
-	// Wait for #webPurchaseContainer iframe.
-	frameEl, err := page.Timeout(30 * time.Second).Element("#webPurchaseContainer iframe")
-	if err != nil {
-		return fail(store.StatusFailed, "checkout iframe (#webPurchaseContainer) did not appear"), nil
+	// Poll for checkout UI (iframe or inline 2026 EGS-V2 checkout), pre-checkout
+	// modals, or Epic's "One more step" security check / hCaptcha modal.
+	frame, gotCaptcha, err := waitForCheckoutTarget(ctx, page, opts, 30*time.Second)
+	if gotCaptcha {
+		msg := fmt.Sprintf("Epic requested security check ('One more step' CAPTCHA) for '%s' — complete in clean browser", game.Title)
+		emitProgress(opts, store.LogWarn, msg)
+		emitAction(opts, "captcha", game.Title, game.URL, msg)
+		return fail(store.StatusCaptchaNeeded, msg), nil
 	}
-	frame, err := frameEl.Frame()
 	if err != nil {
-		return fail(store.StatusFailed, fmt.Sprintf("attach checkout iframe: %v", err)), nil
+		return fail(store.StatusFailed, err.Error()), nil
 	}
 
-	// Wait briefly for checkout UI inside iframe to populate.
-	time.Sleep(1200 * time.Millisecond)
+	// Wait briefly for checkout UI inside checkout surface to populate.
+	time.Sleep(1000 * time.Millisecond)
 
 	// Check region unavailability inside checkout iframe.
 	if iframeHasText(frame, "unavailable in your region") {
@@ -509,10 +524,8 @@ func (p *Provider) claimSingleURL(ctx context.Context, page *rod.Page, user, tar
 		// 2. EU refund waiver dialog ("I Accept").
 		clickButtonByText(frame, "i accept")
 
-		// 3. Detect hCaptcha challenge inside checkout iframe (NEVER bypass!).
-		// Because hCaptcha rejects responses in CDP-attached Chrome, stop immediately
-		// and hand off to a clean zero-CDP native browser window.
-		if hasCap, _, _ := frame.Has(`#h_captcha_challenge_checkout_free_prod iframe, iframe[src*="hcaptcha"]`); hasCap {
+		// 3. Detect hCaptcha / "One more step" security check on either page or checkout iframe (NEVER bypass!).
+		if pageHasCaptchaChallenge(page) || (frame != page && pageHasCaptchaChallenge(frame)) {
 			msg := fmt.Sprintf("Epic requested CAPTCHA for '%s' — complete in clean (zero-CDP) browser", game.Title)
 			emitProgress(opts, store.LogWarn, msg)
 			emitAction(opts, "captcha", game.Title, game.URL, msg)
@@ -569,9 +582,11 @@ func handleAgeGate(page *rod.Page, opts store.ClaimOptions) {
 	}
 }
 
-func ensureProductPageSignedIn(page *rod.Page, user string, opts store.ClaimOptions) {
+// ensureProductPageSignedIn syncs EGS-V2 product-page SSO when needed.
+// Returns true if Epic presented a CAPTCHA / security check during sync.
+func ensureProductPageSignedIn(page *rod.Page, user string, opts store.ClaimOptions) bool {
 	if user == "" {
-		return
+		return false
 	}
 	res, err := page.Eval(`() => {
 		const nav = document.querySelector('egs-navigation');
@@ -582,21 +597,25 @@ func ensureProductPageSignedIn(page *rod.Page, user string, opts store.ClaimOpti
 		};
 	}`)
 	if err != nil || res.Value.Get("in").Bool() {
-		return
+		return false
 	}
 	href := strings.TrimSpace(res.Value.Get("href").Str())
 	if href == "" {
-		return
+		return false
 	}
 	if strings.HasPrefix(href, "/") {
 		href = "https://store.epicgames.com" + href
 	}
 	emitProgress(opts, store.LogInfo, "Syncing EGS-V2 product page session via Epic SSO...")
 	if err := page.Navigate(href); err != nil {
-		return
+		return false
 	}
 	_ = page.WaitDOMStable(600*time.Millisecond, 0.2)
 	time.Sleep(1500 * time.Millisecond)
+
+	if pageHasCaptchaChallenge(page) {
+		return true
+	}
 
 	// If Epic shows the one-click "Welcome back" account picker (/id/login/switch-account),
 	// click the signed-in account card matching user.
@@ -612,13 +631,199 @@ func ensureProductPageSignedIn(page *rod.Page, user string, opts store.ClaimOpti
 		}`, user)
 		deadline := time.Now().Add(15 * time.Second)
 		for time.Now().Before(deadline) {
+			if pageHasCaptchaChallenge(page) {
+				return true
+			}
 			if info2, err := page.Info(); err == nil && strings.HasPrefix(info2.URL, "https://store.epicgames.com") {
 				_ = page.WaitDOMStable(600*time.Millisecond, 0.2)
-				return
+				return false
 			}
 			time.Sleep(400 * time.Millisecond)
 		}
 	}
+	return pageHasCaptchaChallenge(page)
+}
+
+// pageHasCaptchaChallenge detects Epic's "One more step" Talon / hCaptcha security check
+// overlays on either the top-level page or inside a checkout iframe.
+func pageHasCaptchaChallenge(p *rod.Page) bool {
+	if p == nil {
+		return false
+	}
+	res, err := p.Eval(`() => {
+		const sel = [
+			'#h_captcha_challenge_checkout_free_prod iframe',
+			'#talon_frame_checkout_free_prod',
+			'.h_captcha_challenge iframe',
+			'iframe[src*="hcaptcha"]',
+			'iframe[src*="talon"]',
+			'iframe[title*="hCaptcha" i]',
+			'iframe[title*="challenge" i]'
+		].join(',');
+		if (document.querySelector(sel)) return true;
+		const txt = (document.body ? document.body.innerText : '').toLowerCase();
+		if (txt.includes('one more step') && txt.includes('security check')) return true;
+		if (txt.includes('please complete a security check')) return true;
+		return false;
+	}`)
+	return err == nil && res.Value.Bool()
+}
+
+// waitForCheckoutTarget waits after clicking Get for either:
+//  1. Epic's "One more step" / hCaptcha security check modal (returns captcha=true immediately)
+//  2. A checkout iframe (#webPurchaseContainer iframe, payment/purchase iframe)
+//  3. Inline/direct 2026 EGS-V2 checkout containing "Place Order" directly on the page
+func waitForCheckoutTarget(ctx context.Context, page *rod.Page, opts store.ClaimOptions, timeout time.Duration) (target *rod.Page, captcha bool, err error) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		default:
+		}
+
+		// Dismiss any pre-checkout dialogs (device warning, duplicate edition, EULA).
+		dismissPreCheckoutDialogs(page, opts)
+
+		// 1. Check for Epic security check / hCaptcha modal first!
+		if pageHasCaptchaChallenge(page) {
+			return nil, true, nil
+		}
+
+		// 2. Check for standard or updated checkout iframe.
+		for _, sel := range []string{
+			"#webPurchaseContainer iframe",
+			`iframe[src*="epicgames.com/purchase"]`,
+			`iframe[src*="payment"]`,
+		} {
+			if el, ferr := page.Timeout(300 * time.Millisecond).Element(sel); ferr == nil {
+				if f, err2 := el.Frame(); err2 == nil {
+					if pageHasCaptchaChallenge(f) {
+						return nil, true, nil
+					}
+					return f, false, nil
+				}
+			}
+		}
+
+		// 3. Check if 2026 EGS-V2 rendered checkout / Place Order directly on the page.
+		if pageHasText(page, "place order") || pageHasText(page, "order summary") {
+			return page, false, nil
+		}
+
+		time.Sleep(450 * time.Millisecond)
+	}
+	return nil, false, fmt.Errorf("checkout UI did not appear after clicking Get")
+}
+
+// HandoffAndVerify opens game in the installed Windows Epic Games Launcher (if
+// available and not a login URL) and polls Epic's GraphQL library until claimed,
+// or falls back to clean zero-CDP Chrome when the Launcher is not installed.
+func (p *Provider) HandoffAndVerify(ctx context.Context, game store.Game, opts store.ClaimOptions) bool {
+	targetURL := game.URL
+	if targetURL == "" {
+		targetURL = StoreFreeURL
+	}
+	isLoginURL := strings.Contains(strings.ToLower(targetURL), "/login")
+
+	if LauncherInstalled() && !isLoginURL {
+		uri := LauncherURI(targetURL)
+		emitProgress(opts, store.LogInfo, fmt.Sprintf("Opening '%s' in Epic Games Launcher (%s)...", fallbackName(game.Title, targetURL), uri))
+		if err := OpenInLauncher(targetURL); err != nil {
+			emitProgress(opts, store.LogWarn, fmt.Sprintf("Could not open Epic Games Launcher (%v); falling back to clean browser...", err))
+		} else {
+			emitProgress(opts, store.LogInfo, "Click Get -> Place Order in Epic Games Launcher — watching your Epic library automatically...")
+			if p.watchOwnedViaLibrary(ctx, game, 2*time.Minute, opts) {
+				emitProgress(opts, store.LogOK, fmt.Sprintf("Verified '%s' is now in your Epic library!", fallbackName(game.Title, urlSlugTail(targetURL))))
+				return true
+			}
+			return false
+		}
+	}
+
+	emitProgress(opts, store.LogInfo, fmt.Sprintf("Opening clean zero-CDP browser for '%s' — complete checkout, then close the window...", fallbackName(game.Title, targetURL)))
+	if err := p.browser.OpenNativeBrowser(ctx, targetURL); err == nil {
+		if p.verifyOwnedViaLibrary(context.Background(), game, opts) {
+			emitProgress(opts, store.LogOK, fmt.Sprintf("Verified '%s' is now in your Epic library!", fallbackName(game.Title, urlSlugTail(targetURL))))
+			return true
+		}
+	}
+	return false
+}
+
+// watchOwnedViaLibrary opens one lightweight headless Chrome session on /free-games
+// and polls Epic's GraphQL Library.libraryItems every 5 seconds until the game is
+// owned (typically right after the user clicks Place Order in Epic Games Launcher).
+func (p *Provider) watchOwnedViaLibrary(ctx context.Context, game store.Game, maxWait time.Duration, opts store.ClaimOptions) bool {
+	wCtx, cancel := context.WithTimeout(ctx, maxWait)
+	defer cancel()
+
+	sess, err := p.browser.Open(wCtx, browser.LaunchOptions{
+		Headless: true,
+		Width:    browser.DefaultViewportWidth,
+		Height:   browser.DefaultViewportHeight,
+	})
+	if err != nil {
+		return false
+	}
+	defer sess.Close()
+
+	page, err := p.openFreeGamesPage(wCtx, sess)
+	if err != nil {
+		return false
+	}
+
+	slug := urlSlugTail(game.URL)
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-wCtx.Done():
+			return false
+		case <-ticker.C:
+			lib, err := FetchLibrary(page)
+			if err != nil || lib.Total == 0 {
+				continue
+			}
+			if owned, _ := ResolveOfferOwned(page, lib, game.Title, slug, game.Namespace, game.CatalogItemIDs); owned {
+				return true
+			}
+		}
+	}
+}
+
+func fallbackName(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}
+
+// verifyOwnedViaLibrary opens a quick headless check against Epic GraphQL Library.libraryItems
+// after the user completes a manual zero-CDP browser handoff.
+func (p *Provider) verifyOwnedViaLibrary(ctx context.Context, game store.Game, opts store.ClaimOptions) bool {
+	vCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	sess, err := p.browser.Open(vCtx, browser.LaunchOptions{
+		Headless: true,
+		Width:    browser.DefaultViewportWidth,
+		Height:   browser.DefaultViewportHeight,
+	})
+	if err != nil {
+		return false
+	}
+	defer sess.Close()
+	page, err := p.openFreeGamesPage(vCtx, sess)
+	if err != nil {
+		return false
+	}
+	lib, err := FetchLibrary(page)
+	if err != nil || lib.Total == 0 {
+		return false
+	}
+	owned, _ := ResolveOfferOwned(page, lib, game.Title, urlSlugTail(game.URL), game.Namespace, game.CatalogItemIDs)
+	return owned
 }
 
 func waitPurchaseCTA(page *rod.Page, timeout time.Duration) (string, error) {

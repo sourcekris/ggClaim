@@ -91,6 +91,7 @@ type Credentials struct {
 type ClaimOptions struct {
 	DryRun                bool
 	ShowBrowser           bool
+	AutoOpenOnCaptcha     bool
 	UnsubscribeNewsletter bool
 	Credentials           Credentials
 	Timeout               time.Duration

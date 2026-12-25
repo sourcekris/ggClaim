@@ -18,7 +18,7 @@ const (
 	// FreeGamesAPIURL is Epic Games Store's public unauthenticated free-games catalog endpoint.
 	FreeGamesAPIURL = "https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions"
 	StoreFreeURL    = "https://store.epicgames.com/en-US/free-games"
-	LoginBaseURL    = "https://www.epicgames.com/id/login?lang=en-US&noHostRedirect=true&redirectUrl=" + StoreFreeURL
+	LoginBaseURL    = "https://store.epicgames.com/login?lang=en-US&state=%2Ffree-games%3Flang%3Den-US"
 )
 
 type apiResponse struct {

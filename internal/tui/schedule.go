@@ -132,7 +132,7 @@ func (h Host) adjustScheduleRow(delta int) (tea.Model, tea.Cmd) {
 		desc = fmt.Sprintf("Windows 11 Toast notifications: %s", onOff(cfg.ToastNotifications))
 	case schedRowAutoOpenCaptcha:
 		cfg.AutoOpenOnCaptcha = !cfg.AutoOpenOnCaptcha
-		desc = fmt.Sprintf("Auto-open visible browser on CAPTCHA/login: %s", onOff(cfg.AutoOpenOnCaptcha))
+		desc = fmt.Sprintf("Auto-open Epic Launcher / browser on CAPTCHA: %s", onOff(cfg.AutoOpenOnCaptcha))
 	case schedRowHeadless:
 		cfg.ClaimHeadless = !cfg.ClaimHeadless
 		desc = fmt.Sprintf("Run scheduled claims headless first: %s", onOff(cfg.ClaimHeadless))
@@ -246,7 +246,7 @@ func (h Host) renderSchedule(b *strings.Builder) {
 
 	renderToggle(schedRowAutostart, "Start with Windows 11", h.schedule.StartWithWindows, "HKCU Run (no admin)")
 	renderToggle(schedRowToasts, "Win11 Toast Notifications", h.schedule.ToastNotifications, "Claimed & captcha alerts")
-	renderToggle(schedRowAutoOpenCaptcha, "Auto-Open Browser on Captcha", h.schedule.AutoOpenOnCaptcha, "Else wait for toast click")
+	renderToggle(schedRowAutoOpenCaptcha, "Auto-Open on Captcha", h.schedule.AutoOpenOnCaptcha, "Epic Launcher / clean Chrome")
 	renderToggle(schedRowHeadless, "Headless Background Claims", h.schedule.ClaimHeadless, "Visible only on handoff")
 
 	b.WriteByte('\n')

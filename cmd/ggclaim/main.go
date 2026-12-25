@@ -19,7 +19,7 @@ import (
 	"github.com/sourcekris/ggClaim/internal/tui"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

@@ -4,7 +4,7 @@
 
 - **Zero extra browser downloads:** Drives your already-installed Windows Chrome, Edge, or Brave via `go-rod` (clean user-mode flags) for claiming and launches completely unmodified zero-CDP Chrome/Edge for interactive login/CAPTCHA completion, all sharing one isolated persistent profile (`%LocalAppData%\ggClaim\browser`).
 - **Pure Go, zero CGo:** Native Win32 DPAPI credential vault (`crypt32.dll`), Win32 System Tray (`shell32.dll` / `user32.dll`), Windows Named Pipe IPC (`\\.\pipe\ggclaim-v1`), Windows 11 Toast notifications, and optional HKCU startup (`no admin required`).
-- **Human-in-the-loop verification:** Never attempts to bypass CAPTCHAs. If Epic Games or GOG requests 2FA or CAPTCHA verification during a scheduled run, `ggClaim` flags the tray icon, sends a Windows 11 Toast notification, and opens the isolated browser window on click so you can complete it cleanly.
+- **Human-in-the-loop verification + Epic Games Launcher handoff:** Never attempts to bypass CAPTCHAs. If Epic Games requests a security check (`"One more step"`), `ggClaim` flags it immediately, sends a Windows 11 Toast alert, deep-links straight into your installed **Epic Games Launcher** (`com.epicgames.launcher://store/p/<slug>`), and polls Epic's GraphQL library automatically to mark the game `CLAIMED` once you complete checkout.
 
 ## Features
 

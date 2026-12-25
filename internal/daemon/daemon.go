@@ -298,7 +298,7 @@ func (d *Daemon) onActionNeeded(act store.ActionEvent) {
 	cfg := d.backend.Storage().Config()
 	if cfg.ToastNotifications && d.tray != nil {
 		title := fmt.Sprintf("ggClaim — %s Action Needed", act.Store.DisplayName())
-		body := act.Message + " Click this notification or use the tray icon to open the browser."
+		body := act.Message + " Click to open in Epic Games Launcher / browser."
 		d.tray.Notify(title, body, true)
 	}
 	if cfg.AutoOpenOnCaptcha {

@@ -63,7 +63,7 @@ func helpContentForTab(tab activeTab) (string, []helpRow) {
 			{key: "d", desc: "Toggle Dry-Run mode (stops before final Place Order)"},
 			{key: "v", desc: "Toggle Visible browser window vs. headless"},
 			{key: "Click URL", desc: "Copy the selected game's URL to the Windows clipboard"},
-			{key: "o", desc: "Open the highlighted game page in your default browser"},
+			{key: "o", desc: "Open game in Epic Games Launcher (or browser for GOG)"},
 			{key: "r", desc: "Re-fetch current & upcoming free games"},
 		}
 

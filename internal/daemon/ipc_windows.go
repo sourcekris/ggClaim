@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/sourcekris/ggClaim/internal/epic"
 	"github.com/sourcekris/ggClaim/internal/store"
 	"github.com/sourcekris/ggClaim/internal/tui"
 )
@@ -399,7 +400,36 @@ func (c *IPCClient) ClaimAll(_ context.Context, filter store.StoreID, dryRun, sh
 }
 
 func (c *IPCClient) OpenURL(u string) error {
+	if epic.LauncherInstalled() && (len(u) > 0 && (u == epic.StoreFreeURL || containsFold(u, "store.epicgames.com"))) {
+		return epic.OpenInLauncher(u)
+	}
 	return exec.Command("rundll32", "url.dll,FileProtocolHandler", u).Start()
+}
+
+func containsFold(s, sub string) bool {
+	if len(sub) > len(s) {
+		return false
+	}
+	for i := 0; i+len(sub) <= len(s); i++ {
+		match := true
+		for j := 0; j < len(sub); j++ {
+			a, b := s[i+j], sub[j]
+			if a >= 'A' && a <= 'Z' {
+				a += 'a' - 'A'
+			}
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if a != b {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *IPCClient) OpenBrowserForAction(_ context.Context, id store.StoreID, u string) error {

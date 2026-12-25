@@ -432,7 +432,7 @@ func (c *Controller) showContextMenu() {
 	appendItem(mfString, cmdOpenTUI, "Open ggClaim TUI")
 	appendItem(mfString, cmdCheckNow, "Check && Claim Now")
 	if st.PendingAction != "" {
-		appendItem(mfString, cmdResolveAction, "Resolve Action Needed (Open Browser)")
+		appendItem(mfString, cmdResolveAction, "Resolve Action Needed (Open Launcher / Browser)")
 	}
 	appendItem(mfSeparator, 0, "")
 	if st.Paused {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -289,7 +290,7 @@ func (b *LocalBackend) ClaimAll(ctx context.Context, filter store.StoreID, dryRu
 }
 
 func (b *LocalBackend) afterClaim(r store.ClaimResult, dryRun bool) {
-	if !dryRun && r.Status != "" && r.Status != store.StatusSkipped {
+	if (!dryRun || r.Status == store.StatusInLibrary || r.Status == store.StatusClaimed) && r.Status != "" && r.Status != store.StatusSkipped {
 		_ = b.storeMgr.RecordClaim(r)
 	}
 	b.mu.Lock()
@@ -309,6 +310,9 @@ func (b *LocalBackend) afterClaim(r store.ClaimResult, dryRun bool) {
 }
 
 func (b *LocalBackend) OpenURL(target string) error {
+	if strings.Contains(strings.ToLower(target), "store.epicgames.com") && epic.LauncherInstalled() {
+		return epic.OpenInLauncher(target)
+	}
 	return exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start()
 }
 
@@ -320,7 +324,48 @@ func (b *LocalBackend) OpenBrowserForAction(ctx context.Context, id store.StoreI
 			target = gog.StoreHomeURL
 		}
 	}
-	b.EmitLog(id, store.LogInfo, "Opening isolated visible browser for manual verification: "+target)
+
+	// For Epic Games Store offers, prefer deep-linking straight into the installed
+	// Epic Games Launcher (already signed in, zero browser CAPTCHA) and watching
+	// Epic's GraphQL library automatically.
+	if id == store.StoreEpic && epic.LauncherInstalled() && !strings.Contains(strings.ToLower(target), "/login") {
+		if p, ok := store.Lookup(string(store.StoreEpic)); ok {
+			if ep, ok := p.(*epic.Provider); ok {
+				game := store.Game{ID: filepath.Base(target), Store: store.StoreEpic, URL: target}
+				b.mu.Lock()
+				for _, g := range b.games {
+					if g.Store == store.StoreEpic && (g.URL == target || (g.ID != "" && strings.Contains(target, g.ID))) {
+						game = g
+						break
+					}
+				}
+				b.mu.Unlock()
+
+				owned := ep.HandoffAndVerify(ctx, game, b.claimOpts(store.StoreEpic, false, false))
+				b.mu.Lock()
+				if b.daemon.PendingAction != nil && b.daemon.PendingAction.Store == store.StoreEpic {
+					b.daemon.PendingAction = nil
+				}
+				for i := range b.sessions {
+					if b.sessions[i].Store == store.StoreEpic {
+						b.sessions[i].NeedsAction = false
+					}
+				}
+				b.mu.Unlock()
+				if owned {
+					b.afterClaim(store.ClaimResult{
+						Game:      game,
+						Status:    store.StatusClaimed,
+						Message:   "Claimed via Epic Games Launcher (verified in Epic library)",
+						Timestamp: time.Now(),
+					}, false)
+				}
+				return nil
+			}
+		}
+	}
+
+	b.EmitLog(id, store.LogInfo, "Opening clean zero-CDP browser for manual verification: "+target)
 	err := b.brMgr.OpenVisibleURL(ctx, target)
 	if err == nil {
 		b.mu.Lock()
@@ -333,6 +378,13 @@ func (b *LocalBackend) OpenBrowserForAction(ctx context.Context, id store.StoreI
 			}
 		}
 		b.mu.Unlock()
+		// Re-check store ownership/library cleanly now that the user closed the browser.
+		if id == store.StoreEpic {
+			b.EmitLog(id, store.LogInfo, "Verifying Epic library after clean browser closed...")
+			vCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			_, _ = b.ClaimAll(vCtx, store.StoreEpic, true, false)
+		}
 	}
 	return err
 }
@@ -458,6 +510,7 @@ func (b *LocalBackend) claimOpts(id store.StoreID, dryRun, showBrowser bool) sto
 	return store.ClaimOptions{
 		DryRun:                dryRun,
 		ShowBrowser:           showBrowser,
+		AutoOpenOnCaptcha:     cfg.AutoOpenOnCaptcha,
 		UnsubscribeNewsletter: cfg.GOGUnsubscribe,
 		Credentials:           creds,
 		Timeout:               60 * time.Second,
